@@ -1,5 +1,7 @@
 import re
 
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -60,8 +62,75 @@ class NepInference:
         return min_offset.item(), min_prob
 
 
-if __name__ == "__main__":
+# Pydantic models for request/response
+class PredictionRequest(BaseModel):
+    code: str
+    code_before: str | None = None
+
+
+class PredictionResponse(BaseModel):
+    min_offset: int
+    min_prob: float
+    code_up_to_error: str
+
+
+# Initialize FastAPI app
+app = FastAPI(title="NepInference API", description="API for code error prediction")
+
+# Global inference object (loaded on startup)
+inference = None
+
+@app.on_event("startup")
+async def startup_event():
+    """Load model on startup"""
+    global inference
+    print("Loading NepInference model...")
     inference = NepInference()
-    code = "for n in range(10)\n    print(n ** 2)"
-    code_before = "for n in range(10\n    print(n ** 2)"
-    print(inference.predict(code, code_before))
+    print("Model loaded successfully!")
+
+
+@app.get("/")
+async def root():
+    """Health check endpoint"""
+    return {"status": "ok", "message": "NepInference API is running"}
+
+
+@app.post("/predict", response_model=PredictionResponse)
+async def predict(request: PredictionRequest):
+    """
+    Predict error location in code
+
+    Args:
+        code: The code to analyze
+        code_before: Optional previous version of the code
+
+    Returns:
+        min_offset: Character offset where error is most likely
+        min_prob: Probability at that position
+        code_up_to_error: Code up to the error position
+    """
+    if inference is None:
+        raise HTTPException(status_code=503, detail="Model not loaded yet")
+
+    try:
+        min_offset, min_prob = inference.predict(request.code, request.code_before)
+        code_up_to_error = request.code[:min_offset]
+
+        return PredictionResponse(
+            min_offset=min_offset,
+            min_prob=min_prob,
+            code_up_to_error=code_up_to_error
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Prediction failed: {str(e)}")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+
+# if __name__ == "__main__":
+#     inference = NepInference()
+#     code = "for n in range(10)\n    print(n ** 2)"
+#     code_before = "for n in range(10\n    print(n ** 2)"
+#     print(inference.predict(code, code_before))
